@@ -7,7 +7,25 @@ The repo has two parts:
 - **`generator/`** is the program that reads the game's files and writes the data.
 - **`app/`** is the guide itself, a React page with no build step that displays that data.
 
-No game content is included. You run the generator once against your install, then open `app/index.html`.
+No game data is included. You run the generator once against your install, then open `app/index.html`.
+
+## Screenshots
+
+**Explore**: pick a cargo to see what it is made from, what it is made into, and where to pick it up and deliver it.
+
+![Explore tab showing the production chain for Steel Coil with its pickup and delivery sites](docs/screenshots/explore.png)
+
+**Planner**: lay out a supply chain as numbered hauls, and mark each one as run by an AI driver or a player.
+
+![Planner tab with a five-step steel coil plan, one haul and one task assigned to players](docs/screenshots/planner.png)
+
+**Flow**: every supply chain on the island as a Sankey diagram, raw sites on the left and end users on the right.
+
+![Flow tab showing all facility types connected by cargo flows](docs/screenshots/flow.png)
+
+Click a bar in the Flow tab to see only what feeds it and what it feeds, with hourly rates.
+
+![Flow tab focused on the steel mill, with its inputs and outputs listed](docs/screenshots/flow-focus.png)
 
 ## Quick start
 
