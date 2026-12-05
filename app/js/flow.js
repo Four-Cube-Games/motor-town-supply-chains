@@ -3,7 +3,7 @@
   'use strict';
   if (!window.MT) return;
   const { useState, useMemo, useRef, useLayoutEffect, useEffect } = React;
-  const { G, html, onKey } = MT;
+  const { G, html } = MT;
 
   const FLOW = buildFlow(G);
   // line colour by cargo family, matched on the cargo id; the last entry catches everything else
@@ -33,7 +33,9 @@
   }
 
   // Positions every bar and line. boxWidth is the space available, used to pick the column spacing.
-  function layout(sel, showAux, proportional, boxWidth) {
+  // order: null for the automatic arrangement, or one array of node ids per column (set by dragging).
+  // lift: null, or { id, y } for a bar being dragged, which is drawn at that height instead of in its slot.
+  function layout(sel, showAux, proportional, boxWidth, order, lift) {
     let g = visibleGraph(sel, showAux);
     if (sel && !g.nodes.some(n => n.id === sel)) { sel = null; g = visibleGraph(null, showAux); }
     const N = new Map(g.nodes.map((n, i) => [n.id, { ...n, i, in: [], out: [], layer: -1 }]));
@@ -58,12 +60,19 @@
     const family = n => { const L = n.out[0] || n.in[0]; return L ? FAMILIES.indexOf(familyOf(L.items[0].cargo)) : 9; };
     cols.forEach(col => { col.sort((a, b) => family(a) - family(b) || a.name.localeCompare(b.name)); place(col); });
     const centre = (n, list, end) => { const w = sum(list); return w ? list.reduce((a, L) => a + mid(N.get(L[end])) * L.w, 0) / w : mid(n); };
-    for (let it = 0; it < 8; it++) {
+    if (Array.isArray(order)) {
+      // a hand-made order replaces the sweeps; bars it does not mention go to the bottom of their column
+      const rank = new Map(); order.forEach(col => Array.isArray(col) && col.forEach((id, i) => rank.set(id, i)));
+      const at = n => rank.has(n.id) ? rank.get(n.id) : 1e9;
+      cols.forEach(col => { col.sort((a, b) => at(a) - at(b) || a.name.localeCompare(b.name)); place(col); });
+    } else for (let it = 0; it < 8; it++) {
       for (let i = 1; i < cols.length; i++) { cols[i].forEach(n => { n.k = centre(n, n.in, 's'); }); cols[i].sort((a, b) => a.k - b.k); place(cols[i]); }
       for (let i = cols.length - 2; i >= 0; i--) { cols[i].forEach(n => { n.k = centre(n, n.out, 't'); }); cols[i].sort((a, b) => a.k - b.k); place(cols[i]); }
     }
     const top = Math.min(...all.map(n => n.y)) - PAD;
     all.forEach(n => { n.y -= top; n.x = 8 + n.layer * COLW; });
+    // the other bars keep the gap where it would land, so the drop position is visible
+    if (lift && N.get(lift.id)) N.get(lift.id).y = Math.max(0, lift.y);
     all.forEach(n => {
       let y = n.y; n.out.sort((a, b) => mid(N.get(a.t)) - mid(N.get(b.t))).forEach(L => { L.y0 = y + L.w / 2; y += L.w; });
       y = n.y; n.in.sort((a, b) => mid(N.get(a.s)) - mid(N.get(b.s))).forEach(L => { L.y1 = y + L.w / 2; y += L.w; });
@@ -86,10 +95,15 @@
       width: 8 + (cols.length - 1) * COLW + NW + 182,
       height: Math.round(Math.max(...all.map(n => n.y + n.h)) + PAD + (back.length ? 60 : 0)),
       links: [...lines, ...loops],
-      bars: all.map(n => ({ id: n.id, i: n.i, x: n.x, y: r1(n.y), h: r1(n.h), mid: r1(mid(n)), w: NW, label: label(n), kind: n.raw ? 'raw' : !n.out.length ? 'end' : 'mid' })),
+      columns: cols.map(col => col.map(n => n.id)),
+      bars: all.map(n => ({ id: n.id, i: n.i, col: n.layer, x: n.x, y: r1(n.y), h: r1(n.h), mid: r1(mid(n)), w: NW, label: label(n), kind: n.raw ? 'raw' : !n.out.length ? 'end' : 'mid' })),
       linkCount: g.links.length, selected, takes: selected ? rows('s') : [], sends: selected ? rows('t') : [],
     };
   }
+
+  // Hand-made bar orders, one per view (whole island, or one bar's chain; with or without boosts).
+  const ORDER_KEY = 'mt-flow-order-v1';
+  const loadOrders = () => { try { const o = JSON.parse(localStorage.getItem(ORDER_KEY)); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; } };
 
   function Flow({ state, setState }) {
     const { sel, aux, prop } = state;
@@ -102,12 +116,77 @@
       addEventListener('resize', onResize);
       return () => removeEventListener('resize', onResize);
     }, []);
-    const L = useMemo(() => boxWidth ? layout(sel, aux, prop, boxWidth) : null, [sel, aux, prop, boxWidth]);
-    const pick = id => { setHover(null); setState({ ...state, sel: id }); };
+    const [orders, setOrders] = useState(loadOrders);
+    const [dragOrder, setDragOrder] = useState(null);   // the order being tried while a bar is dragged
+    const [lift, setLift] = useState(null);             // { id, i, y } of the bar being dragged
+    const [line, setLine] = useState(null);             // key of the line that was clicked
+    const drag = useRef(null), skipClick = useRef(false);
+    const viewKey = (sel || '') + '|' + (aux ? 1 : 0);
+    const order = dragOrder || orders[viewKey] || null;
+    const L = useMemo(() => boxWidth ? layout(sel, aux, prop, boxWidth, order, lift) : null, [sel, aux, prop, boxWidth, order, lift]);
+    const pick = id => { setHover(null); setLine(null); setState({ ...state, sel: id }); };
+    const saveOrder = next => {
+      const all = { ...orders };
+      if (next) all[viewKey] = next; else delete all[viewKey];
+      setOrders(all);
+      try { localStorage.setItem(ORDER_KEY, JSON.stringify(all)); } catch (e) {}
+    };
 
-    // hovering a bar keeps it, its lines and the bars at their other ends, and fades the rest
+    // Dragging moves a bar up or down within its column. The bar follows the pointer, drawn above
+    // everything else, while the rest of its column shuffles to show where it will land. The first drag
+    // freezes every column in its current order, so nothing else rearranges itself afterwards.
+    const dragStart = (e, n) => {
+      if (e.button) return;
+      const d = drag.current = { y: e.clientY, moved: false, next: null };
+      const columns = L.columns, mids = new Map(L.bars.filter(b => b.col === n.col).map(b => [b.id, b.mid]));
+      const move = ev => {
+        const dy = ev.clientY - d.y;
+        if (!d.moved && Math.abs(dy) < 5) return;   // a small wobble is still a click
+        d.moved = true;
+        const y = id => mids.get(id) + (id === n.id ? dy : 0);
+        d.next = columns.map((ids, i) => i === n.col ? ids.slice().sort((a, b) => y(a) - y(b)) : ids);
+        setHover(null); setDragOrder(d.next); setLift({ id: n.id, i: n.i, y: n.y + dy });
+      };
+      const stop = keep => {
+        removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', cancel);
+        drag.current = null;
+        if (!d.moved) return;
+        skipClick.current = true; setTimeout(() => { skipClick.current = false; }, 0);   // the click that ends a drag is not a selection
+        setDragOrder(null); setLift(null);
+        if (keep && d.next) saveOrder(d.next);
+      };
+      const up = () => stop(true), cancel = () => stop(false);
+      d.stop = cancel;
+      // listening on the window keeps the drag going when the pointer leaves the bar
+      addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', cancel);
+    };
+    useEffect(() => () => { if (drag.current) drag.current.stop(); }, []);
+    // Alt + arrow keys do the same from the keyboard
+    const nudge = (n, by) => {
+      const ids = L.columns[n.col].slice(), i = ids.indexOf(n.id), j = i + by;
+      if (j < 0 || j >= ids.length) return;
+      ids.splice(j, 0, ids.splice(i, 1)[0]);
+      saveOrder(L.columns.map((c, k) => k === n.col ? ids : c));
+    };
+    const barClick = n => { if (skipClick.current) { skipClick.current = false; return; } pick(n.id === sel ? null : n.id); };
+    const barKey = (e, n) => {
+      if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); nudge(n, e.key === 'ArrowUp' ? -1 : 1); }
+      else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(n.id === sel ? null : n.id); }
+    };
+
+    // What stays bright while the rest fades: the bar being dragged or hovered, with its lines and the
+    // bars at their other ends. Failing that, the line that was clicked and the two bars it joins.
+    const focus = lift ? lift.i : hover;
+    const picked = L && focus == null && line ? L.links.find(k => k.key === line) : null;
     const lit = new Set();
-    if (L && hover != null) { lit.add(hover); for (const k of L.links) if (k.s === hover || k.t === hover) { lit.add(k.s); lit.add(k.t); } }
+    if (L && focus != null) { lit.add(focus); for (const k of L.links) if (k.s === focus || k.t === focus) { lit.add(k.s); lit.add(k.t); } }
+    if (picked) { lit.add(picked.s); lit.add(picked.t); }
+    const hot = k => focus != null ? k.s === focus || k.t === focus : k === picked;
+    const dim = focus != null || !!picked;
+    // the dragged bar is drawn last so it sits on top
+    const bars = L && lift ? [...L.bars.filter(b => b.id !== lift.id), ...L.bars.filter(b => b.id === lift.id)] : L ? L.bars : [];
+    const boxClick = e => { if (skipClick.current) return; if (!e.target.closest('.fl, .fn')) setLine(null); };
+    const lineClick = k => { if (!skipClick.current) setLine(line === k.key ? null : k.key); };
     const row = (r, cls, word) => html`<button key=${r.key} className=${'row ' + cls} onClick=${() => pick(r.id)}>
       <span className="n">${r.label}${r.boost && html` <span className="tag">boost</span>`}</span><span className="v">${r.rate}</span><span className="m">${word} ${r.other}</span>
     </button>`;
@@ -126,16 +205,18 @@
             </div>
             <label className="chk"><input type="checkbox" checked=${aux} onChange=${e => setState({ ...state, aux: e.target.checked })} /> Boosts and raw-site inputs</label>
             ${L && L.selected && html`<button className="btn go" onClick=${() => pick(null)}>Show everything</button>`}
+            ${orders[viewKey] && html`<button className="btn" onClick=${() => saveOrder(null)}>Reset layout</button>`}
           </div>
           <figure style=${{ margin: 0 }}>
-            <div className="scroll" ref=${box}>
-              ${L && html`<svg className=${'flow' + (hover != null ? ' dim' : '')} width=${L.width} height=${L.height} viewBox=${`0 0 ${L.width} ${L.height}`} role="img"
+            <div className="scroll" ref=${box} onClick=${boxClick}>
+              ${L && html`<svg className=${'flow' + (dim ? ' dim' : '') + (lift ? ' dragging' : '')} width=${L.width} height=${L.height} viewBox=${`0 0 ${L.width} ${L.height}`} role="img"
                 aria-label="Sankey diagram of cargo flows between facility types, raw sites on the left and end users on the right">
-                ${L.links.map(k => html`<path key=${k.key} className=${'fl' + (k.open ? ' open' : '') + (k.back ? ' back' : '') + (hover != null && (k.s === hover || k.t === hover) ? ' hot' : '')}
-                  stroke=${k.col} strokeWidth=${k.w} d=${k.d}><title>${k.tip}</title></path>`)}
-                ${L.bars.map(n => html`<g key=${n.id} className=${'fn ' + n.kind + (n.id === sel ? ' sel' : '') + (lit.has(n.i) ? ' hot' : '')} tabIndex=${0} role="button" aria-label=${n.label + ': show only its chain'}
-                  onClick=${() => pick(n.id === sel ? null : n.id)} onKeyDown=${onKey(() => pick(n.id === sel ? null : n.id))}
-                  onMouseEnter=${() => setHover(n.i)} onMouseLeave=${() => setHover(null)}>
+                ${L.links.map(k => html`<path key=${k.key} className=${'fl' + (k.open ? ' open' : '') + (k.back ? ' back' : '') + (hot(k) ? ' hot' : '')}
+                  stroke=${k.col} strokeWidth=${k.w} d=${k.d} onClick=${() => lineClick(k)}><title>${k.tip}</title></path>`)}
+                ${bars.map(n => html`<g key=${n.id} className=${'fn ' + n.kind + (n.id === sel ? ' sel' : '') + (lit.has(n.i) ? ' hot' : '') + (lift && lift.id === n.id ? ' lifted' : '')} tabIndex=${0} role="button" aria-label=${n.label + ': show only its chain. Alt and the arrow keys move it up or down.'}
+                  onClick=${() => barClick(n)} onKeyDown=${e => barKey(e, n)}
+                  onPointerDown=${e => dragStart(e, n)}
+                  onMouseEnter=${() => { if (!drag.current) setHover(n.i); }} onMouseLeave=${() => setHover(null)}>
                   <rect x=${n.x} y=${n.y} width=${n.w} height=${n.h} rx="2" /><text x=${n.x + n.w + 6} y=${n.mid} dy=".35em">${n.label}</text>
                 </g>`)}
               </svg>`}
@@ -146,7 +227,7 @@
               <span>dashed: no fixed rate</span>
             </figcaption>
           </figure>
-          <p className="note" style=${{ margin: '12px 0 0' }}>Each bar is a type of facility. The wider a line, the more cargo the receiving facilities use per hour at full speed. If several facility types can supply the same cargo, it is shared between them by how many of each there are. Compressed widths shrinks the largest flows so the small ones stay visible. True proportions draws every width to scale. Hover a line to see the cargo and rate. Click a bar to see only what feeds it and what it feeds. Storage relays and factory drop-offs that accept any large package are left out.</p>
+          <p className="note" style=${{ margin: '12px 0 0' }}>Each bar is a type of facility. The wider a line, the more cargo the receiving facilities use per hour at full speed. If several facility types can supply the same cargo, it is shared between them by how many of each there are. Compressed widths shrinks the largest flows so the small ones stay visible. True proportions draws every width to scale. Hover a line to see the cargo and rate, or click it to make it stand out. Click a bar to see only what feeds it and what it feeds. Drag a bar up or down to reorder its column. Storage relays and factory drop-offs that accept any large package are left out.</p>
         </section>
         ${L && L.selected && html`<section className="card cols">
           <div style=${{ gridColumn: '1/-1' }}><h3>Selected</h3><h2>${label(L.selected)}</h2></div>
