@@ -1,0 +1,18 @@
+# local settings: holds the pak encryption key, never commit
+generator/config.local.json
+
+# everything that comes from the game: generated data, map image, mappings
+app/data/
+generator/mappings/*.usmap
+
+# raw extraction output and build output
+generator/.work/
+bin/
+obj/
+
+# editor and OS files
+.vs/
+.vscode/
+*.user
+Thumbs.db
+.DS_Store
