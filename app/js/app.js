@@ -24,7 +24,7 @@
     const [cargo, setCargo] = useState(() => readHash().cargo || defaultCargo);
     const [fac, setFac] = useState(null);
     const [plan, setPlan] = useState(loadPlan);
-    const [flow, setFlow] = useState({ sel: null, aux: false, prop: false });
+    const [flow, setFlow] = useState({ sel: null, aux: false, prop: false, hide: [], sort: 'auto' });
 
     useEffect(() => { savePlan(plan); }, [plan]);
     useEffect(() => { try { history.replaceState(null, '', '#' + (view === 'explore' ? encodeURIComponent(cargo) : view)); } catch (e) {} }, [view, cargo]);

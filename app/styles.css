@@ -127,6 +127,8 @@ svg.flow .fn:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 svg.flow .fn{touch-action:none} svg.flow text{user-select:none;-webkit-user-select:none} svg.flow.dragging,svg.flow.dragging .fn{cursor:grabbing}
 svg.flow .fl{cursor:pointer} svg.flow .fn.lifted{filter:drop-shadow(0 6px 8px rgba(0,0,0,.55))} svg.flow .fn.lifted rect{stroke:var(--focus);stroke-width:2} svg.flow .fn.lifted text{font-weight:600}
 .seg.plain button{padding:5px 12px;flex:none} .seg.plain button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.seg.plain button+button{border-left:0} .seg.plain button:not(:first-child):not(:last-child){border-radius:0}
+.legend .lg{display:inline-flex;align-items:center;gap:5px;cursor:pointer} .legend .lg .sw{margin-right:0} .legend .lg input{margin:0} .legend .btn{padding:1px 8px;font-size:12px}
 .chk{display:flex;align-items:center;gap:6px;font-size:14px;cursor:pointer}
 .sw{display:inline-block;width:22px;height:8px;border-radius:2px;vertical-align:1px;margin-right:5px;opacity:.75}
 .sw.n{width:8px;height:14px;vertical-align:-2px;opacity:1}

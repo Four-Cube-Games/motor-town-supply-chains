@@ -15,14 +15,21 @@
     ['Farm produce and food', '#4fa35a', /./],
   ];
   const familyOf = cargo => FAMILIES.find(f => f[2].test(cargo));
+  const KINDS = [['raw', 'raw site', 'var(--supply)'], ['mid', 'processor', 'var(--ink)'], ['end', 'end of the chain', 'var(--demand)']];
+  // Legend entries that can be unticked: 'f0'..'f4' for the cargo families, a bar kind, or 'open' for no-rate lines.
+  const familyKey = L => 'f' + FAMILIES.indexOf(familyOf(L.items[0].cargo));
+  const SORTS = [['auto', 'Fewest crossings'], ['thick', 'Thickest first'], ['chain', 'Longest chain first']];
+  const NONE = new Set();
   const rate = v => v ? (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + '/h' : 'no fixed rate';
   const label = n => n.name + (n.count > 1 && !n.aux ? ' ×' + n.count : '');
   const r1 = v => Math.round(v * 10) / 10;
 
-  // The links to draw: optionally without boosts and raw-site inputs, optionally only one node's chain.
-  function visibleGraph(sel, showAux) {
+  // The links to draw: optionally without boosts and raw-site inputs, without the legend entries in
+  // "hide", and optionally only one node's chain. kinds maps a node id to its bar kind.
+  function visibleGraph(sel, showAux, hide, kinds) {
     let links = FLOW.links.map(L => { const items = L.items.filter(i => showAux || !i.boost); return { ...L, items, v: items.reduce((a, i) => a + i.v, 0) }; })
       .filter(L => L.items.length && (showAux || !L.aux));
+    if (hide.size) links = links.filter(L => !hide.has(familyKey(L)) && !(hide.has('open') && !L.v) && !hide.has(kinds.get(L.s)) && !hide.has(kinds.get(L.t)));
     if (sel) {
       const walk = (from, to) => { const seen = new Set([sel]), q = [sel]; while (q.length) { const id = q.pop(); for (const L of links) if (!L.back && L[from] === id && !seen.has(L[to])) { seen.add(L[to]); q.push(L[to]); } } return seen; };
       const down = walk('s', 't'), up = walk('t', 's');
@@ -32,21 +39,34 @@
     return { nodes: FLOW.nodes.filter(n => ids.has(n.id)), links };
   }
 
-  // Positions every bar and line. boxWidth is the space available, used to pick the column spacing.
-  // order: null for the automatic arrangement, or one array of node ids per column (set by dragging).
-  // lift: null, or { id, y } for a bar being dragged, which is drawn at that height instead of in its slot.
-  function layout(sel, showAux, proportional, boxWidth, order, lift) {
-    let g = visibleGraph(sel, showAux);
-    if (sel && !g.nodes.some(n => n.id === sel)) { sel = null; g = visibleGraph(null, showAux); }
+  // Puts every node of a graph in a column and splits its links into forward and back ones.
+  function stack(g) {
     const N = new Map(g.nodes.map((n, i) => [n.id, { ...n, i, in: [], out: [], layer: -1 }]));
     // column = longest path from a source; "soft" and "back" links do not push a node to the right
     for (const L of g.links) if (!L.back && !L.soft) { N.get(L.s).out.push(L); N.get(L.t).in.push(L); }
     const depth = n => n.layer >= 0 ? n.layer : (n.layer = n.in.length ? 1 + Math.max(...n.in.map(L => depth(N.get(L.s)))) : 0);
     const all = [...N.values()]; all.forEach(depth);
     for (const L of g.links) if (L.soft) { if (N.get(L.t).layer > N.get(L.s).layer) { N.get(L.s).out.push(L); N.get(L.t).in.push(L); } else L.back = true; }
-    const forward = g.links.filter(L => !L.back), back = g.links.filter(L => L.back);
     const layers = [...new Set(all.map(n => n.layer))].sort((a, b) => a - b);
     all.forEach(n => { n.layer = layers.indexOf(n.layer); });
+    return { N, all, layers };
+  }
+  const kindOf = n => n.raw ? 'raw' : !n.out.length ? 'end' : 'mid';
+  // A bar's kind is what it is with nothing hidden, so unticking a legend entry does not recolour the rest.
+  const kindCache = {};
+  const kindsFor = showAux => kindCache[showAux] || (kindCache[showAux] = new Map(stack(visibleGraph(null, showAux, NONE)).all.map(n => [n.id, kindOf(n)])));
+
+  // Positions every bar and line. boxWidth is the space available, used to pick the column spacing.
+  // order: null for the automatic arrangement, or one array of node ids per column (set by dragging).
+  // lift: null, or { id, y } for a bar being dragged, which is drawn at that height instead of in its slot.
+  // hide: the legend entries that are unticked. sort: 'auto', 'thick' or 'chain', used when there is no order.
+  function layout(sel, showAux, proportional, boxWidth, order, lift, hide, sort) {
+    const kinds = kindsFor(!!showAux);
+    let g = visibleGraph(sel, showAux, hide, kinds);
+    if (sel && !g.nodes.some(n => n.id === sel)) { sel = null; g = visibleGraph(null, showAux, hide, kinds); }
+    if (!g.nodes.length) return { width: 0, height: 0, links: [], columns: [], bars: [], linkCount: 0, selected: null, takes: [], sends: [] };
+    const { N, all, layers } = stack(g);
+    const forward = g.links.filter(L => !L.back), back = g.links.filter(L => L.back);
 
     const vmax = Math.max(1, ...g.links.map(L => L.v)), MAXW = proportional ? 120 : 46;
     g.links.forEach(L => { L.w = L.v ? Math.max(1.5, (proportional ? L.v / vmax : Math.sqrt(L.v / vmax)) * MAXW) : 1.5; L.col = familyOf(L.items[0].cargo)[1]; });
@@ -65,6 +85,11 @@
       const rank = new Map(); order.forEach(col => Array.isArray(col) && col.forEach((id, i) => rank.set(id, i)));
       const at = n => rank.has(n.id) ? rank.get(n.id) : 1e9;
       cols.forEach(col => { col.sort((a, b) => at(a) - at(b) || a.name.localeCompare(b.name)); place(col); });
+    } else if (sort === 'thick' || sort === 'chain') {
+      // chain length: the longest run of links through the bar, from a raw site to the end of a chain
+      const down = n => n.down != null ? n.down : (n.down = n.out.length ? 1 + Math.max(...n.out.map(L => down(N.get(L.t)))) : 0);
+      const len = n => sort === 'chain' ? n.layer + down(n) : 0;
+      cols.forEach(col => { col.sort((a, b) => len(b) - len(a) || b.h - a.h || a.name.localeCompare(b.name)); place(col); });
     } else for (let it = 0; it < 8; it++) {
       for (let i = 1; i < cols.length; i++) { cols[i].forEach(n => { n.k = centre(n, n.in, 's'); }); cols[i].sort((a, b) => a.k - b.k); place(cols[i]); }
       for (let i = cols.length - 2; i >= 0; i--) { cols[i].forEach(n => { n.k = centre(n, n.out, 't'); }); cols[i].sort((a, b) => a.k - b.k); place(cols[i]); }
@@ -96,7 +121,7 @@
       height: Math.round(Math.max(...all.map(n => n.y + n.h)) + PAD + (back.length ? 60 : 0)),
       links: [...lines, ...loops],
       columns: cols.map(col => col.map(n => n.id)),
-      bars: all.map(n => ({ id: n.id, i: n.i, col: n.layer, x: n.x, y: r1(n.y), h: r1(n.h), mid: r1(mid(n)), w: NW, label: label(n), kind: n.raw ? 'raw' : !n.out.length ? 'end' : 'mid' })),
+      bars: all.map(n => ({ id: n.id, i: n.i, col: n.layer, x: n.x, y: r1(n.y), h: r1(n.h), mid: r1(mid(n)), w: NW, label: label(n), kind: kinds.get(n.id) || kindOf(n) })),
       linkCount: g.links.length, selected, takes: selected ? rows('s') : [], sends: selected ? rows('t') : [],
     };
   }
@@ -106,7 +131,9 @@
   const loadOrders = () => { try { const o = JSON.parse(localStorage.getItem(ORDER_KEY)); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; } };
 
   function Flow({ state, setState }) {
-    const { sel, aux, prop } = state;
+    const { sel, aux, prop } = state, sort = state.sort || 'auto';
+    const hide = useMemo(() => new Set(state.hide || []), [state.hide]);
+    const toggle = k => setState({ ...state, hide: hide.has(k) ? [...hide].filter(x => x !== k) : [...hide, k] });
     const box = useRef(null);
     const [boxWidth, setBoxWidth] = useState(0);
     const [hover, setHover] = useState(null);   // index of the bar under the pointer
@@ -123,8 +150,11 @@
     const drag = useRef(null), skipClick = useRef(false);
     const viewKey = (sel || '') + '|' + (aux ? 1 : 0);
     const order = dragOrder || orders[viewKey] || null;
-    const L = useMemo(() => boxWidth ? layout(sel, aux, prop, boxWidth, order, lift) : null, [sel, aux, prop, boxWidth, order, lift]);
+    const L = useMemo(() => boxWidth ? layout(sel, aux, prop, boxWidth, order, lift, hide, sort) : null, [sel, aux, prop, boxWidth, order, lift, hide, sort]);
     const pick = id => { setHover(null); setLine(null); setState({ ...state, sel: id }); };
+    const tick = (k, name, sw) => html`<label key=${k} className="lg"><input type="checkbox" checked=${!hide.has(k)} onChange=${() => toggle(k)} />${sw}${name}</label>`;
+    // picking an arrangement drops the hand-made order for this view, which would otherwise hide it
+    const arrange = k => { saveOrder(null); setState({ ...state, sort: k }); };
     const saveOrder = next => {
       const all = { ...orders };
       if (next) all[viewKey] = next; else delete all[viewKey];
@@ -203,13 +233,17 @@
               <button aria-pressed=${!prop} onClick=${() => setState({ ...state, prop: false })}>Compressed widths</button>
               <button aria-pressed=${prop} onClick=${() => setState({ ...state, prop: true })}>True proportions</button>
             </div>
+            <div className="seg plain" role="group" aria-label="Order of the bars in each column">
+              ${SORTS.map(([k, name]) => html`<button key=${k} aria-pressed=${sort === k && !orders[viewKey]} onClick=${() => arrange(k)}>${name}</button>`)}
+            </div>
             <label className="chk"><input type="checkbox" checked=${aux} onChange=${e => setState({ ...state, aux: e.target.checked })} /> Boosts and raw-site inputs</label>
             ${L && L.selected && html`<button className="btn go" onClick=${() => pick(null)}>Show everything</button>`}
             ${orders[viewKey] && html`<button className="btn" onClick=${() => saveOrder(null)}>Reset layout</button>`}
           </div>
           <figure style=${{ margin: 0 }}>
             <div className="scroll" ref=${box} onClick=${boxClick}>
-              ${L && html`<svg className=${'flow' + (dim ? ' dim' : '') + (lift ? ' dragging' : '')} width=${L.width} height=${L.height} viewBox=${`0 0 ${L.width} ${L.height}`} role="img"
+              ${L && !L.bars.length && html`<div className="empty">Nothing left to show. Tick a box below to bring it back.</div>`}
+              ${L && L.bars.length > 0 && html`<svg className=${'flow' + (dim ? ' dim' : '') + (lift ? ' dragging' : '')} width=${L.width} height=${L.height} viewBox=${`0 0 ${L.width} ${L.height}`} role="img"
                 aria-label="Sankey diagram of cargo flows between facility types, raw sites on the left and end users on the right">
                 ${L.links.map(k => html`<path key=${k.key} className=${'fl' + (k.open ? ' open' : '') + (k.back ? ' back' : '') + (hot(k) ? ' hot' : '')}
                   stroke=${k.col} strokeWidth=${k.w} d=${k.d} onClick=${() => lineClick(k)}><title>${k.tip}</title></path>`)}
@@ -222,12 +256,13 @@
               </svg>`}
             </div>
             <figcaption className="legend">
-              ${FAMILIES.map(f => html`<span key=${f[0]}><span className="sw" style=${{ background: f[1] }}></span>${f[0]}</span>`)}
-              <span><span className="sw n" style=${{ background: 'var(--supply)' }}></span>raw site</span><span><span className="sw n" style=${{ background: 'var(--ink)' }}></span>processor</span><span><span className="sw n" style=${{ background: 'var(--demand)' }}></span>end of the chain</span>
-              <span>dashed: no fixed rate</span>
+              ${FAMILIES.map((f, i) => tick('f' + i, f[0], html`<span className="sw" style=${{ background: f[1] }}></span>`))}
+              ${KINDS.map(k => tick(k[0], k[1], html`<span className="sw n" style=${{ background: k[2] }}></span>`))}
+              ${tick('open', 'dashed: no fixed rate', null)}
+              ${hide.size > 0 && html`<button className="btn" onClick=${() => setState({ ...state, hide: [] })}>Show all</button>`}
             </figcaption>
           </figure>
-          <p className="note" style=${{ margin: '12px 0 0' }}>Each bar is a type of facility. The wider a line, the more cargo the receiving facilities use per hour at full speed. If several facility types can supply the same cargo, it is shared between them by how many of each there are. Compressed widths shrinks the largest flows so the small ones stay visible. True proportions draws every width to scale. Hover a line to see the cargo and rate, or click it to make it stand out. Click a bar to see only what feeds it and what it feeds. Drag a bar up or down to reorder its column. Storage relays and factory drop-offs that accept any large package are left out.</p>
+          <p className="note" style=${{ margin: '12px 0 0' }}>Each bar is a type of facility. The wider a line, the more cargo the receiving facilities use per hour at full speed. If several facility types can supply the same cargo, it is shared between them by how many of each there are. Compressed widths shrinks the largest flows so the small ones stay visible. True proportions draws every width to scale. Hover a line to see the cargo and rate, or click it to make it stand out. Click a bar to see only what feeds it and what it feeds. Drag a bar up or down to reorder its column, or pick an order above: by fewest crossing lines, by thickness, or by how long the chain through each bar is. Untick an entry in the key to hide those lines or bars. Storage relays and factory drop-offs that accept any large package are left out.</p>
         </section>
         ${L && L.selected && html`<section className="card cols">
           <div style=${{ gridColumn: '1/-1' }}><h3>Selected</h3><h2>${label(L.selected)}</h2></div>
